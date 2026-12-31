@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 
 #include "motor_control.h"
+#include "mpu-6050.h"
 #include "stdbool.h"
 #include "stdio.h"
 
@@ -46,6 +47,8 @@
 /* Private variables ---------------------------------------------------------*/
 
 COM_InitTypeDef BspCOMInit;
+I2C_HandleTypeDef hi2c3;
+
 TIM_HandleTypeDef htim1;
 TIM_HandleTypeDef htim2;
 TIM_HandleTypeDef htim3;
@@ -53,7 +56,7 @@ TIM_HandleTypeDef htim3;
 /* USER CODE BEGIN PV */
 // TODO: swap one of the motor ccw and cw
 volatile bool stop_requested = false;
-const static motor_t motor_a = {
+static const motor_t motor_a = {
     .htim_motor = &htim1,
     .htim_motor_ch = TIM_CHANNEL_1,
     .cwin_pin_port = AIN2_GPIO_Port,
@@ -62,7 +65,7 @@ const static motor_t motor_a = {
     .ccwin_pin_number = AIN1_Pin,
 };
 
-const static motor_t motor_b = {
+static const motor_t motor_b = {
     .htim_motor = &htim1,
     .htim_motor_ch = TIM_CHANNEL_2,
     .cwin_pin_port = BIN1_GPIO_Port,
@@ -79,77 +82,13 @@ static void MX_GPIO_Init(void);
 static void MX_TIM1_Init(void);
 static void MX_TIM3_Init(void);
 static void MX_TIM2_Init(void);
+static void MX_I2C3_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
-/* ===== TEMP speed test: delete when done ===== */
-#define TEMP_CPR 1323   // measured counts per wheel rev
-#define TEMP_STEP_MS 50 // sample period
-#define TEMP_STEPS 40   // 40 x 50 ms = 2 s per duty
-// Runs both motors at `duty` for 2 s, printing counts per 50 ms for each
-// wheel, then the average over the last 1 s (steady state) as RPM.
-static void temp_speed_test(float duty) {
-  uint32_t last1 = __HAL_TIM_GET_COUNTER(&htim3);
-  uint32_t last2 = __HAL_TIM_GET_COUNTER(&htim2);
-  int32_t sum1 = 0, sum2 = 0;
-
-  printf("\r\n--- duty %d%% ---\r\n", (int)duty);
-  printf("t_ms  d1(TIM3)  d2(TIM2)   [counts per %d ms]\r\n", TEMP_STEP_MS);
-
-  motor_set_speed(&motor_a, duty);
-  motor_set_speed(&motor_b, duty);
-
-  uint32_t next = HAL_GetTick();
-  for (int i = 1; i <= TEMP_STEPS && !stop_requested; i++) {
-    next += TEMP_STEP_MS;
-    while ((int32_t)(HAL_GetTick() - next) < 0) {
-    } // fixed-rate schedule; print time doesn't skew it
-
-    uint32_t now1 = __HAL_TIM_GET_COUNTER(&htim3);
-    uint32_t now2 = __HAL_TIM_GET_COUNTER(&htim2);
-    int32_t d1 = (int16_t)(now1 - last1); // TIM3 is 16-bit
-    int32_t d2 = (int32_t)(now2 - last2); // TIM2 is 32-bit
-    last1 = now1;
-    last2 = now2;
-
-    printf("%4d  %8ld  %8ld\r\n", i * TEMP_STEP_MS, (long)d1, (long)d2);
-
-    if (i > TEMP_STEPS / 2) { // second half = steady state
-      sum1 += d1;
-      sum2 += d2;
-    }
-  }
-
-  motor_brake(&motor_a);
-  motor_brake(&motor_b);
-
-  // RPM = counts / CPR / time_min, time = (TEMP_STEPS/2) * TEMP_STEP_MS
-  int32_t window_ms = (TEMP_STEPS / 2) * TEMP_STEP_MS;
-  long rpm1 = (long)sum1 * 60000 / ((long)TEMP_CPR * window_ms);
-  long rpm2 = (long)sum2 * 60000 / ((long)TEMP_CPR * window_ms);
-  long ratio = sum1 != 0 ? (long)sum2 * 100 / sum1 : 0;
-  printf("steady (last 1 s): TIM3 %ld RPM, TIM2 %ld RPM, TIM2/TIM3 = %ld%%\r\n",
-         rpm1, rpm2, ratio);
-
-  HAL_Delay(1000); // let wheels stop before next duty
-}
-
-static void temp_run_speed_tests(void) {
-  const float duties[] = {50, 30, 20, 15, 10};
-  for (unsigned i = 0; i < sizeof(duties) / sizeof(duties[0]); i++) {
-    if (stop_requested)
-      break;
-    temp_speed_test(duties[i]);
-  }
-  motor_brake(&motor_a);
-  motor_brake(&motor_b);
-  printf("\r\n--- speed tests done ---\r\n");
-}
-/* ===== end TEMP speed test ===== */
 
 /* USER CODE END 0 */
 
@@ -185,7 +124,47 @@ int main(void) {
   MX_TIM1_Init();
   MX_TIM3_Init();
   MX_TIM2_Init();
+  MX_I2C3_Init();
   /* USER CODE BEGIN 2 */
+
+  mpu6050_t primary_mpu;
+  if (mpu6050_init(&primary_mpu, &hi2c3) != 0) {
+    printf("ERR: MPU6050 failed on init I2C3\r\n");
+    Error_Handler();
+  }
+
+  if (mpu6050_read(&primary_mpu) != HAL_OK) {
+    printf("ERR: MPU6050 failed on read I2C3\r\n");
+    Error_Handler();
+  }
+
+  /* HAL_StatusTypeDef dev_status = */
+  /*     HAL_I2C_IsDeviceReady(&hi2c3, 0x68 << 1U, 3, 100); */
+  /* uint8_t who_am_i = 0; */
+  /* HAL_StatusTypeDef reg_status = HAL_I2C_Mem_Read( */
+  /*     &hi2c3, 0x68 << 1U, 0x75, I2C_MEMADD_SIZE_8BIT, &who_am_i, 1, 100); */
+
+  /* uint8_t read_res = 0; */
+  /* HAL_StatusTypeDef default_status = HAL_I2C_Mem_Read( */
+  /*     &hi2c3, 0x68 << 1U, 0x6B, I2C_MEMADD_SIZE_8BIT, &read_res, 1, 100); */
+
+  /* uint8_t cfg = 0x01; */
+  /* HAL_StatusTypeDef cfg_write_status = HAL_I2C_Mem_Write( */
+  /*     &hi2c3, 0x68 << 1U, 0x6B, I2C_MEMADD_SIZE_8BIT, &cfg, 1, 100); */
+
+  /* uint8_t read_res_after = 0; */
+  /* HAL_StatusTypeDef read_status_after = HAL_I2C_Mem_Read( */
+  /*     &hi2c3, 0x68 << 1U, 0x6B, I2C_MEMADD_SIZE_8BIT, &read_res_after, 1,
+   * 100); */
+
+  /* // register 3B H */
+  /* // register 3C */
+
+  /* uint8_t read_accel[6]; */
+  /* HAL_StatusTypeDef read_accel_status = HAL_I2C_Mem_Read( */
+  /*     &hi2c3, 0x68 << 1U, 0x3B, I2C_MEMADD_SIZE_8BIT, read_accel, 6, 100); */
+
+  /* int16_t x_accel = ((uint16_t)read_accel[0] << 8) | read_accel[1]; */
 
   motor_init(&motor_a);
   motor_init(&motor_b);
@@ -351,6 +330,49 @@ void SystemClock_Config(void) {
   if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK) {
     Error_Handler();
   }
+}
+
+/**
+ * @brief I2C3 Initialization Function
+ * @param None
+ * @retval None
+ */
+static void MX_I2C3_Init(void) {
+
+  /* USER CODE BEGIN I2C3_Init 0 */
+
+  /* USER CODE END I2C3_Init 0 */
+
+  /* USER CODE BEGIN I2C3_Init 1 */
+
+  /* USER CODE END I2C3_Init 1 */
+  hi2c3.Instance = I2C3;
+  hi2c3.Init.Timing = 0x40B285C2;
+  hi2c3.Init.OwnAddress1 = 0;
+  hi2c3.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c3.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c3.Init.OwnAddress2 = 0;
+  hi2c3.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+  hi2c3.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c3.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c3) != HAL_OK) {
+    Error_Handler();
+  }
+
+  /** Configure Analogue filter
+   */
+  if (HAL_I2CEx_ConfigAnalogFilter(&hi2c3, I2C_ANALOGFILTER_ENABLE) != HAL_OK) {
+    Error_Handler();
+  }
+
+  /** Configure Digital filter
+   */
+  if (HAL_I2CEx_ConfigDigitalFilter(&hi2c3, 0) != HAL_OK) {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C3_Init 2 */
+
+  /* USER CODE END I2C3_Init 2 */
 }
 
 /**
