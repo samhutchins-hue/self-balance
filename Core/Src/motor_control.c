@@ -8,12 +8,12 @@ void motor_init(const motor_t *motor) {
 }
 
 void motor_set_speed(const motor_t *motor, float duty_percent) {
-  if (duty_percent > 100.0) {
+  if (duty_percent > 100.0f) {
 
     duty_percent = 100.0;
   }
 
-  if (duty_percent < -100.0) {
+  if (duty_percent < -100.0f) {
 
     duty_percent = -100.0;
   }

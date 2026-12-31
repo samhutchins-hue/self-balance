@@ -99,7 +99,6 @@ static void MX_I2C3_Init(void);
 int main(void) {
 
   /* USER CODE BEGIN 1 */
-
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -133,7 +132,9 @@ int main(void) {
     Error_Handler();
   }
 
-  if (mpu6050_read(&primary_mpu) != HAL_OK) {
+  mpu6050_sample_t primary_sample;
+  if (mpu6050_read(&primary_mpu, &primary_sample) == MPU_OK) {
+  } else {
     printf("ERR: MPU6050 failed on read I2C3\r\n");
     Error_Handler();
   }
@@ -210,8 +211,6 @@ int main(void) {
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-
-  temp_run_speed_tests(); // TEMP: delete with the test functions above
 
   // for (int i = 10; i < 50; i += 10) {
   //
